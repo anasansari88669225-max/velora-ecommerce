@@ -11,7 +11,8 @@ import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import type { ChatProductCard } from '@/lib/types'
 
-export type ToolResult = { data: Record<string, unknown>; cards: ChatProductCard[] }
+type ToolData = { data: Record<string, unknown>; cards: ChatProductCard[] }
+export type ToolResult = ToolData & { verified: boolean }
 
 const fmt = (cents: number) => `$${(cents / 100).toFixed(2)}`
 
@@ -73,11 +74,96 @@ async function findProduct(term: string): Promise<CardRow | null> {
 const num = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && !isNaN(Number(v)) ? Number(v) : undefined
 
+function logToolFailure(name: string, err: unknown): void {
+  const error = err as { name?: unknown; code?: unknown }
+  console.error('[chat-tool-failure]', {
+    tool: name,
+    errorName: typeof error?.name === 'string' ? error.name : 'UnknownError',
+    errorCode: typeof error?.code === 'string' ? error.code : undefined,
+  })
+}
+
+function failedToolResult(): ToolResult {
+  return {
+    data: { error: 'The inventory lookup failed. Do not guess - tell the customer you could not verify stock right now.' },
+    cards: [],
+    verified: false,
+  }
+}
+
+const words = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean)
+
+export async function resolveProductForQuestion(
+  message: string
+): Promise<{ product?: string; candidates: string[]; verified: boolean }> {
+  let products: { name: string }[]
+  try {
+    products = await db.product.findMany({
+      where: { status: 'ACTIVE' },
+      select: { name: true },
+    })
+  } catch (err) {
+    logToolFailure('resolve_inventory_product', err)
+    return { candidates: [], verified: false }
+  }
+
+  const messageWords = new Set(words(message))
+  const matches = products
+    .map((product) => {
+      const productWords = words(product.name).filter((word) => word !== 'demo')
+      const matchingWords = productWords.filter((word) => messageWords.has(word)).length
+      return {
+        product: product.name,
+        matchingWords,
+        score: productWords.length ? matchingWords / productWords.length : 0,
+      }
+    })
+    .filter((match) => match.matchingWords >= 2 && match.score >= 0.6)
+    .sort((a, b) => b.score - a.score)
+
+  if (!matches.length) return { candidates: [], verified: true }
+
+  const topMatches = matches.filter((match) => match.score === matches[0].score)
+  if (topMatches.length > 1) {
+    return { candidates: topMatches.slice(0, 3).map((match) => match.product), verified: true }
+  }
+
+  return { product: matches[0].product, candidates: [], verified: true }
+}
+
+/** Match only an unambiguous product name from the live catalog before fallback stock checks. */
+export async function checkInventoryForQuestion(
+  message: string,
+  args: Record<string, unknown>
+): Promise<ToolResult> {
+  const match = await resolveProductForQuestion(message)
+  if (!match.verified) return failedToolResult()
+  if (!match.product) {
+    return {
+      data: {
+        found: false,
+        message: match.candidates.length
+          ? 'I found multiple products that could match. Please choose one so I can check its stock.'
+          : "I couldn't confidently identify the exact product. Please include its full product name so I can check its stock.",
+        ...(match.candidates.length ? { closest_suggestions: match.candidates } : {}),
+      },
+      cards: [],
+      verified: false,
+    }
+  }
+
+  return executeTool('check_inventory', {
+    product: match.product,
+    ...(typeof args.color === 'string' ? { color: args.color } : {}),
+    ...(typeof args.size === 'string' ? { size: args.size } : {}),
+  })
+}
+
 // ---------------------------------------------------------------------------
 // Tools
 // ---------------------------------------------------------------------------
 
-async function searchProducts(args: Record<string, unknown>): Promise<ToolResult> {
+async function searchProducts(args: Record<string, unknown>): Promise<ToolData> {
   const where: Prisma.ProductWhereInput = { status: 'ACTIVE' }
   const and: Prisma.ProductWhereInput[] = []
 
@@ -142,7 +228,7 @@ async function searchProducts(args: Record<string, unknown>): Promise<ToolResult
   }
 }
 
-async function getProductDetails(args: Record<string, unknown>): Promise<ToolResult> {
+async function getProductDetails(args: Record<string, unknown>): Promise<ToolData> {
   const term = String(args.product ?? '')
   const product = await findProduct(term)
   if (!product) return notFound(term)
@@ -169,7 +255,7 @@ async function getProductDetails(args: Record<string, unknown>): Promise<ToolRes
   }
 }
 
-async function checkInventory(args: Record<string, unknown>): Promise<ToolResult> {
+async function checkInventory(args: Record<string, unknown>): Promise<ToolData> {
   const term = String(args.product ?? '')
   const product = await findProduct(term)
   if (!product) return notFound(term)
@@ -254,7 +340,7 @@ async function checkInventory(args: Record<string, unknown>): Promise<ToolResult
   }
 }
 
-async function getAvailableSizes(args: Record<string, unknown>): Promise<ToolResult> {
+async function getAvailableSizes(args: Record<string, unknown>): Promise<ToolData> {
   const term = String(args.product ?? '')
   const product = await findProduct(term)
   if (!product) return notFound(term)
@@ -283,7 +369,7 @@ async function getAvailableSizes(args: Record<string, unknown>): Promise<ToolRes
   }
 }
 
-async function getAvailableColors(args: Record<string, unknown>): Promise<ToolResult> {
+async function getAvailableColors(args: Record<string, unknown>): Promise<ToolData> {
   const term = String(args.product ?? '')
   const product = await findProduct(term)
   if (!product) return notFound(term)
@@ -298,7 +384,7 @@ async function getAvailableColors(args: Record<string, unknown>): Promise<ToolRe
   }
 }
 
-async function getProductPrice(args: Record<string, unknown>): Promise<ToolResult> {
+async function getProductPrice(args: Record<string, unknown>): Promise<ToolData> {
   const term = String(args.product ?? '')
   const product = await findProduct(term)
   if (!product) return notFound(term)
@@ -314,7 +400,7 @@ async function getProductPrice(args: Record<string, unknown>): Promise<ToolResul
   }
 }
 
-async function recommendProducts(args: Record<string, unknown>): Promise<ToolResult> {
+async function recommendProducts(args: Record<string, unknown>): Promise<ToolData> {
   const and: Prisma.ProductWhereInput[] = [
     { status: 'ACTIVE' },
     { variants: { some: { inventory: { some: { stock: { gt: 0 } } } } } },
@@ -369,7 +455,7 @@ async function recommendProducts(args: Record<string, unknown>): Promise<ToolRes
   }
 }
 
-async function notFound(term: string): Promise<ToolResult> {
+async function notFound(term: string): Promise<ToolData> {
   const suggestions = await db.product.findMany({
     where: { status: 'ACTIVE' },
     orderBy: { isBestSeller: 'desc' },
@@ -394,7 +480,7 @@ export const TOOL_DEFS = [
   {
     name: 'search_products',
     description:
-      'Search the VELORA catalog. Use whenever the customer is looking for products by keywords, category, color, size, gender or budget.',
+      'Search the VELORA catalog. Use whenever the customer is looking for products by keywords, category (including Jeans), color, size, gender or budget.',
     parameters: {
       query: 'free-text search words (optional)',
       category: 'category name such as Hoodies, Jackets, Cargo Pants, Accessories (optional)',
@@ -451,7 +537,7 @@ export const TOOL_DEFS = [
 
 export type ToolName = (typeof TOOL_DEFS)[number]['name']
 
-const HANDLERS: Record<string, (args: Record<string, unknown>) => Promise<ToolResult>> = {
+const HANDLERS: Record<string, (args: Record<string, unknown>) => Promise<ToolData>> = {
   search_products: searchProducts,
   get_product_details: getProductDetails,
   check_inventory: checkInventory,
@@ -464,15 +550,12 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => Promise<ToolRe
 export async function executeTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
   const handler = HANDLERS[name]
   if (!handler) {
-    return { data: { error: `Unknown tool "${name}".` }, cards: [] }
+    return { data: { error: `Unknown tool "${name}".` }, cards: [], verified: false }
   }
   try {
-    return await handler(args ?? {})
+    return { ...(await handler(args ?? {})), verified: true }
   } catch (err) {
-    console.error(`[chat-tool:${name}]`, err)
-    return {
-      data: { error: 'The inventory lookup failed. Do not guess - tell the customer you could not verify stock right now.' },
-      cards: [],
-    }
+    logToolFailure(name, err)
+    return failedToolResult()
   }
 }

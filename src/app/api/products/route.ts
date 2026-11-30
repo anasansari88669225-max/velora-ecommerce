@@ -11,17 +11,25 @@ function parseQuery(url: URL): ProductQuery {
     const n = Number(v)
     return Number.isFinite(n) ? n : undefined
   }
+  const text = (key: string, maxLength: number): string | undefined =>
+    p.get(key)?.slice(0, maxLength) || undefined
+  const moneyCents = (key: string): number | undefined => {
+    const value = num(key)
+    if (value == null || value < 0) return undefined
+    const cents = Math.round(value * 100)
+    return Number.isSafeInteger(cents) ? cents : undefined
+  }
   const gender = p.get('gender')
   const sort = p.get('sort')
 
   return {
-    q: p.get('q')?.slice(0, 100) ?? undefined,
-    category: p.get('category') ?? undefined,
+    q: text('q', 100),
+    category: text('category', 80),
     gender: gender === 'MEN' || gender === 'WOMEN' || gender === 'UNISEX' ? gender : undefined,
-    color: p.get('color') ?? undefined,
-    size: p.get('size') ?? undefined,
-    minPriceCents: num('minPrice') != null ? Math.round(num('minPrice')! * 100) : undefined,
-    maxPriceCents: num('maxPrice') != null ? Math.round(num('maxPrice')! * 100) : undefined,
+    color: text('color', 80),
+    size: text('size', 40),
+    minPriceCents: moneyCents('minPrice'),
+    maxPriceCents: moneyCents('maxPrice'),
     inStock: p.get('inStock') === 'true',
     sort:
       sort === 'price-asc' || sort === 'price-desc' || sort === 'best' || sort === 'name'

@@ -3,11 +3,26 @@ import bcrypt from 'bcryptjs'
 import { cookies } from 'next/headers'
 import { ApiError } from '@/lib/api'
 
-const SECRET = new TextEncoder().encode(
-  process.env.JWT_SECRET || 'velora-dev-secret-change-me-in-production'
-)
+const DEVELOPMENT_SECRET = 'velora-dev-secret-change-me-in-production'
 export const SESSION_COOKIE = 'velora_session'
 const MAX_AGE_SECONDS = 60 * 60 * 24 * 7 // 7 days
+
+export function getSessionSecret(): Uint8Array {
+  const configuredSecret = process.env.JWT_SECRET?.trim()
+  if (!configuredSecret) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('JWT_SECRET must be configured in production.')
+    }
+    return new TextEncoder().encode(DEVELOPMENT_SECRET)
+  }
+  if (
+    configuredSecret.length < 32 ||
+    configuredSecret === 'replace_with_your_long_random_secret_min_32_chars'
+  ) {
+    throw new Error('JWT_SECRET must be a non-placeholder value of at least 32 characters.')
+  }
+  return new TextEncoder().encode(configuredSecret)
+}
 
 export type SessionUser = {
   id: string
@@ -34,7 +49,7 @@ export async function createSession(user: SessionUser): Promise<void> {
     .setSubject(user.id)
     .setIssuedAt()
     .setExpirationTime('7d')
-    .sign(SECRET)
+    .sign(getSessionSecret())
 
   const store = await cookies()
   store.set(SESSION_COOKIE, token, {
@@ -52,11 +67,12 @@ export async function destroySession(): Promise<void> {
 }
 
 export async function getSessionUser(): Promise<SessionUser | null> {
+  const secret = getSessionSecret()
   const store = await cookies()
   const token = store.get(SESSION_COOKIE)?.value
   if (!token) return null
   try {
-    const { payload } = await jwtVerify(token, SECRET)
+    const { payload } = await jwtVerify(token, secret)
     if (!payload.sub) return null
     return {
       id: payload.sub,

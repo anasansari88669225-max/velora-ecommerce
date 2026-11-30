@@ -36,6 +36,7 @@ export async function POST(req: Request) {
           products: [],
           toolsUsed: [],
           degraded: true,
+          inventoryStatus: 'not_checked',
         },
         200
       )

@@ -127,7 +127,9 @@ export function CartView() {
 
                   {!item.stockOk && (
                     <p className="mt-2 text-xs text-destructive font-medium">
-                      Only {item.stock} left in stock — reduce the quantity.
+                      {item.stock === 0
+                        ? 'This item is sold out — remove it from your cart to continue.'
+                        : `Only ${item.stock} left in stock — reduce the quantity.`}
                     </p>
                   )}
                 </div>

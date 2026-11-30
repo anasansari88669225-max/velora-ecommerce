@@ -8,6 +8,11 @@ import { ApiError } from '@/lib/api'
 export const CART_COOKIE = 'velora_cart'
 const CART_COOKIE_MAX_AGE = 60 * 60 * 24 * 30 // 30 days
 
+export function clampCartQuantity(stock: number, quantity: number): number {
+  if (stock <= 0) return 0
+  return Math.min(MAX_QTY_PER_ITEM, stock, quantity)
+}
+
 /**
  * Resolves the active cart for the current request:
  * - logged-in users get their account cart
@@ -20,50 +25,76 @@ export async function resolveCart(): Promise<CartFull> {
   const token = store.get(CART_COOKIE)?.value
 
   if (user) {
-    let userCart = await db.cart.findUnique({ where: { userId: user.id }, include: cartInclude })
     const guestCart = token
       ? await db.cart.findUnique({ where: { sessionToken: token }, include: cartInclude })
       : null
 
-    if (guestCart && guestCart.userId === null && guestCart.items.length > 0) {
-      if (userCart) {
-        // merge guest items into the account cart
-        for (const gi of guestCart.items) {
-          const existing = userCart.items.find((i) => i.inventoryItemId === gi.inventoryItemId)
-          const stock = gi.inventoryItem.stock
-          if (existing) {
-            await db.cartItem.update({
-              where: { id: existing.id },
-              data: { quantity: Math.max(1, Math.min(MAX_QTY_PER_ITEM, Math.min(stock, existing.quantity + gi.quantity))) },
-            })
-          } else {
-            await db.cartItem.create({
-              data: {
-                cartId: userCart.id,
-                inventoryItemId: gi.inventoryItemId,
-                quantity: Math.min(MAX_QTY_PER_ITEM, Math.min(stock, gi.quantity)),
-                unitPriceCents: gi.unitPriceCents,
-              },
+    if (guestCart && guestCart.userId === null) {
+      await db.$transaction(async (tx) => {
+        const currentGuestCart = await tx.cart.findUnique({
+          where: { id: guestCart.id },
+          include: cartInclude,
+        })
+        if (!currentGuestCart || currentGuestCart.userId !== null) return
+
+        const currentUserCart = await tx.cart.findUnique({
+          where: { userId: user.id },
+          include: cartInclude,
+        })
+
+        if (currentUserCart) {
+          for (const guestItem of currentGuestCart.items) {
+            const safeQuantity = clampCartQuantity(guestItem.inventoryItem.stock, guestItem.quantity)
+            if (safeQuantity === 0) continue
+
+            const existing = currentUserCart.items.find(
+              (item) => item.inventoryItemId === guestItem.inventoryItemId
+            )
+            if (existing) {
+              await tx.cartItem.update({
+                where: { id: existing.id },
+                data: {
+                  quantity: clampCartQuantity(
+                    guestItem.inventoryItem.stock,
+                    existing.quantity + safeQuantity
+                  ),
+                },
+              })
+            } else {
+              await tx.cartItem.create({
+                data: {
+                  cartId: currentUserCart.id,
+                  inventoryItemId: guestItem.inventoryItemId,
+                  quantity: safeQuantity,
+                  unitPriceCents: guestItem.unitPriceCents,
+                },
+              })
+            }
+          }
+          await tx.cart.delete({ where: { id: currentGuestCart.id } })
+          return
+        }
+
+        for (const guestItem of currentGuestCart.items) {
+          const safeQuantity = clampCartQuantity(guestItem.inventoryItem.stock, guestItem.quantity)
+          if (safeQuantity === 0) {
+            await tx.cartItem.delete({ where: { id: guestItem.id } })
+          } else if (safeQuantity !== guestItem.quantity) {
+            await tx.cartItem.update({
+              where: { id: guestItem.id },
+              data: { quantity: safeQuantity },
             })
           }
         }
-        await db.cart.delete({ where: { id: guestCart.id } })
-        store.delete(CART_COOKIE)
-        userCart = await db.cart.findUnique({ where: { userId: user.id }, include: cartInclude })
-      } else {
-        // claim the guest cart for the account
-        await db.cart.update({
-          where: { id: guestCart.id },
+        await tx.cart.update({
+          where: { id: currentGuestCart.id },
           data: { userId: user.id, sessionToken: null },
         })
-        store.delete(CART_COOKIE)
-        userCart = await db.cart.findUnique({ where: { userId: user.id }, include: cartInclude })
-      }
-    } else if (guestCart && guestCart.userId === null) {
-      await db.cart.delete({ where: { id: guestCart.id } }).catch(() => undefined)
+      })
       store.delete(CART_COOKIE)
     }
 
+    let userCart = await db.cart.findUnique({ where: { userId: user.id }, include: cartInclude })
     if (!userCart) {
       userCart = await db.cart.create({ data: { userId: user.id }, include: cartInclude })
     }
@@ -83,6 +114,7 @@ export async function resolveCart(): Promise<CartFull> {
     sameSite: 'lax',
     path: '/',
     maxAge: CART_COOKIE_MAX_AGE,
+    secure: process.env.NODE_ENV === 'production',
   })
   return cart
 }

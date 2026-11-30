@@ -198,4 +198,5 @@ export type ChatResponse = {
   products: ChatProductCard[]
   toolsUsed: string[]
   degraded: boolean
+  inventoryStatus: 'verified' | 'unverified' | 'not_checked'
 }

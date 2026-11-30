@@ -32,7 +32,7 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
             await tx.inventoryItem.update({
               where: { id: item.inventoryItemId },
               data: { stock: { increment: item.quantity } },
-            }).catch(() => undefined) // inventory row may have been deleted
+            })
           }
         }
       }

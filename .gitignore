@@ -2,6 +2,10 @@
 
 # dependencies
 node_modules
+ai-service/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
 /.pnp
 .pnp.*
 .yarn/*
@@ -33,6 +37,10 @@ yarn-error.log*
 # env files (can opt-in for committing if needed)
 .env*
 !.env.example
+
+# Local data and runtime files
+/db/*.db
+/.zscripts/*.pid
 
 # vercel
 .vercel

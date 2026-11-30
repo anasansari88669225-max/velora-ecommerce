@@ -64,6 +64,7 @@ function CheckoutForm({ cart, user, initial }: { cart: CartView; user: UserView 
   const placeOrder = usePlaceOrder()
   const [form, setForm] = useState<FormState>(initial)
   const [saveAddress, setSaveAddress] = useState(true)
+  const stockIssueItems = cart.items.filter((item) => !item.stockOk)
 
   const set = (key: keyof FormState) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setForm((f) => ({ ...f, [key]: e.target.value }))
@@ -102,6 +103,19 @@ function CheckoutForm({ cart, user, initial }: { cart: CartView; user: UserView 
     <div className="grid lg:grid-cols-[1fr_380px] gap-10">
       {/* form */}
       <div className="space-y-8">
+        {stockIssueItems.length > 0 && (
+          <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">
+            <p>
+              {stockIssueItems
+                .map((item) => `${item.productName} (${item.colorName}, ${item.size}) ${item.stock === 0 ? 'is sold out' : `has only ${item.stock} left`}`)
+                .join('; ')}
+              . Update your cart before placing the order.
+            </p>
+            <Button type="button" variant="link" className="mt-2 h-auto p-0 text-destructive" onClick={() => navigate('/cart')}>
+              Review cart
+            </Button>
+          </div>
+        )}
         <section aria-labelledby="contact-heading">
           <h2 id="contact-heading" className="text-sm font-semibold uppercase tracking-wider mb-4">1. Contact</h2>
           <div>
@@ -235,7 +249,7 @@ function CheckoutForm({ cart, user, initial }: { cart: CartView; user: UserView 
         <Button
           size="lg"
           className="w-full mt-6 h-12 uppercase tracking-[0.15em] font-bold"
-          disabled={!valid || placeOrder.isPending}
+          disabled={!valid || placeOrder.isPending || stockIssueItems.length > 0}
           onClick={submit}
         >
           {placeOrder.isPending ? 'Placing order...' : 'Place Order'}

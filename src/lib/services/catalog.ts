@@ -63,27 +63,28 @@ function buildOrder(sort: ProductQuery['sort']): Prisma.ProductOrderByWithRelati
 }
 
 export async function listProducts(params: ProductQuery): Promise<ProductListResponse> {
-  const page = Math.max(1, params.page ?? 1)
-  const perPage = Math.min(48, Math.max(1, params.perPage ?? 12))
+  const requestedPage = Number.isSafeInteger(params.page) ? params.page! : 1
+  const requestedPerPage = Number.isSafeInteger(params.perPage) ? params.perPage! : 12
+  const perPage = Math.min(48, Math.max(1, requestedPerPage))
   const where = buildWhere(params)
+  const total = await db.product.count({ where })
+  const pages = Math.max(1, Math.ceil(total / perPage))
+  const page = Math.min(pages, Math.max(1, requestedPage))
 
-  const [rows, total] = await Promise.all([
-    db.product.findMany({
-      where,
-      include: productInclude,
-      orderBy: buildOrder(params.sort),
-      skip: (page - 1) * perPage,
-      take: perPage,
-    }),
-    db.product.count({ where }),
-  ])
+  const rows = await db.product.findMany({
+    where,
+    include: productInclude,
+    orderBy: buildOrder(params.sort),
+    skip: (page - 1) * perPage,
+    take: perPage,
+  })
 
   return {
     items: rows.map(toProductSummary),
     total,
     page,
     perPage,
-    pages: Math.max(1, Math.ceil(total / perPage)),
+    pages,
   }
 }
 

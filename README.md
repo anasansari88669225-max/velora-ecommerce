@@ -19,8 +19,8 @@ cp .env.example .env    # then edit .env and set JWT_SECRET
 # 3. Create the database schema
 bun run db:push
 
-# 4. Load the demo catalog (18 products, variant inventory, reviews, demo orders)
-bun run db:seed
+# 4. Add only the explicitly marked demo products and inventory
+npm run db:seed-demo
 
 # 5. Start the development server
 bun run dev             # http://localhost:3000
@@ -43,19 +43,24 @@ Secrets are **never hardcoded**. Two files control configuration:
 
 | Line | Variable        | Value / Placeholder                                             |
 | ---- | --------------- | --------------------------------------------------------------- |
-| 6    | `DATABASE_URL`  | `file:/home/z/my-project/db/custom.db` (SQLite database path)   |
+| 6    | `DATABASE_URL`  | `file:../db/custom.db` (SQLite path relative to `prisma/schema.prisma`) |
 | 10   | `JWT_SECRET`    | your long random string (min 32 chars) — signs auth sessions    |
+| 13   | `AI_SERVICE_URL`| `http://127.0.0.1:8000` (local model service) |
 
 ### `.env.example` (committed template with placeholders)
 
 | Line | Variable        | Placeholder                                                     |
 | ---- | --------------- | --------------------------------------------------------------- |
-| 6    | `DATABASE_URL`  | `file:/home/z/my-project/db/custom.db`                           |
+| 6    | `DATABASE_URL`  | `file:../db/custom.db`                                           |
 | 10   | `JWT_SECRET`    | `replace_with_your_long_random_secret_min_32_chars`             |
 
 To rotate the secret, change `JWT_SECRET` on line 10 of `.env` and restart the server.
 `.gitignore` contains `.env*` with a `!.env.example` exception, so real secrets can never be
 committed while the example file stays in version control.
+
+The existing full seed script (`prisma/seed.ts`) resets tables and is not suitable for adding
+inventory to an existing database. Use `npm run db:seed-demo`; it upserts only the `[DEMO]`
+products, variants, and inventory and does not delete or alter users, orders, or unrelated products.
 
 ---
 
@@ -70,10 +75,10 @@ This build targets the sandbox runtime, which runs **Next.js 16 (App Router) + T
 | ORM / DB   | Prisma + SQLite (schema is 1:1 portable to PostgreSQL — see note below)                     |
 | Auth       | JWT (jose, HS256) in httpOnly cookies + bcrypt password hashing + role-based authorization  |
 | Validation | zod schemas on every mutating endpoint (Pydantic-equivalent)                                 |
-| AI         | Platform LLM service via `z-ai-web-dev-sdk` (backend-only) with a tool-calling agent loop     |
+| AI         | Official Hugging Face `Qwen/Qwen3-1.7B` via a local Python/Transformers service (CPU-only) |
 | State      | Zustand (auth/session) + TanStack Query (server state)                                       |
 
-### PostgreSQL / Ollama note (for local deployment)
+### PostgreSQL / local model note (for local deployment)
 
 The data layer was written against Prisma with an integer-cents price policy and standard
 relations, so switching to PostgreSQL is a datasource change only:
@@ -85,14 +90,12 @@ datasource db {
 }
 ```
 
-The chatbot backend (`src/lib/ai/`) is deliberately provider-agnostic in shape: the agent loop
-calls `llmComplete()` for (1) tool decision and (2) grounded composition. To point it at a local
-Ollama (`qwen3:1.7b`, `temperature 0.2`, `num_ctx 2048`, `num_predict 250`), swap the
-`llmComplete` implementation in `src/lib/ai/agent.ts` for a fetch to `OLLAMA_BASE_URL`
-(`http://localhost:11434`) — the tool functions, grounding prompts, deterministic fallback
-parser, and rate limiting all remain unchanged. If the LLM is unreachable, the chatbot
-automatically falls back to the deterministic intent parser and still answers from verified
-inventory (marked `degraded`).
+The chatbot backend (`src/lib/ai/`) keeps a two-stage, database-grounded agent loop:
+tool decision and grounded composition. It connects to the local FastAPI service at
+`AI_SERVICE_URL` and never sends database credentials or arbitrary database access to Qwen.
+The tool functions, grounding prompts, deterministic fallback parser, and rate limiting remain
+unchanged. If the local model is unreachable, the chatbot automatically falls back to the
+deterministic intent parser and still answers from verified inventory (marked `degraded`).
 
 ---
 

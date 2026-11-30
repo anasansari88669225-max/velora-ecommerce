@@ -13,37 +13,42 @@
  * runs the same verified tools and produces a templated reply, so the
  * assistant never invents inventory and still answers from the database.
  */
-import ZAI from 'z-ai-web-dev-sdk'
-import { executeTool, TOOL_DEFS } from '@/lib/ai/tools'
-import type { ChatMessage, ChatProductCard, ChatResponse } from '@/lib/types'
+import { checkInventoryForQuestion, executeTool, resolveProductForQuestion, TOOL_DEFS } from '@/lib/ai/tools'
+import type { ChatMessage, ChatResponse } from '@/lib/types'
+import type { ToolResult } from '@/lib/ai/tools'
 
 const LLM_TIMEOUT_MS = 45_000
 
-let zaiInstance: Awaited<ReturnType<typeof ZAI.create>> | null = null
-async function getZai() {
-  if (!zaiInstance) zaiInstance = await ZAI.create()
-  return zaiInstance
-}
+/** Low-level model call. The local Python service is used on the backend only. */
+async function llmComplete(
+  messages: { role: 'system' | 'assistant' | 'user'; content: string }[]
+): Promise<string> {
+  const serviceUrl = process.env.AI_SERVICE_URL?.trim()
+  if (!serviceUrl) throw new Error('AI_SERVICE_NOT_CONFIGURED')
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<T>((_, reject) => setTimeout(() => reject(new Error('LLM_TIMEOUT')), ms)),
-  ])
-}
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), LLM_TIMEOUT_MS)
 
-/** Low-level call. The SDK is used on the backend only. */
-async function llmComplete(messages: { role: 'assistant' | 'user'; content: string }[]): Promise<string> {
-  const zai = await getZai()
-  const completion = await withTimeout(
-    zai.chat.completions.create({
-      messages,
-      thinking: { type: 'disabled' },
-    }),
-    LLM_TIMEOUT_MS
-  )
-  const content = completion.choices[0]?.message?.content
-  if (!content || !content.trim()) throw new Error('EMPTY_LLM_RESPONSE')
+  let response: globalThis.Response
+  try {
+    response = await fetch(`${serviceUrl.replace(/\/$/, '')}/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages, max_new_tokens: 192 }),
+      signal: controller.signal,
+      cache: 'no-store',
+    })
+  } catch (err) {
+    if (controller.signal.aborted) throw new Error('LLM_TIMEOUT')
+    throw err
+  } finally {
+    clearTimeout(timeout)
+  }
+
+  if (!response.ok) throw new Error(`AI_SERVICE_HTTP_${response.status}`)
+  const result = (await response.json()) as { text?: unknown }
+  const content = typeof result.text === 'string' ? result.text : ''
+  if (!content.trim()) throw new Error('EMPTY_LLM_RESPONSE')
   return content.trim()
 }
 
@@ -55,7 +60,7 @@ const toolCatalog = TOOL_DEFS.map(
   (t) => `- ${t.name}(${Object.entries(t.parameters).map(([k, v]) => `${k}: ${v}`).join(', ')})`
 ).join('\n')
 
-const SYSTEM_DECIDE = `You are VELORA's official AI Shopping Assistant for a premium streetwear brand (hoodies, oversized t-shirts, jackets, cargo pants, sweatshirts, accessories).
+const SYSTEM_DECIDE = `You are VELORA's official AI Shopping Assistant for a premium streetwear brand (hoodies, oversized t-shirts, jackets, jeans, cargo pants, sweatshirts, accessories).
 
 STRICT RULES:
 - Always use verified backend product information when answering anything about product names, prices, sizes, colors, or availability.
@@ -102,15 +107,17 @@ ANSWER RULES:
 // ---------------------------------------------------------------------------
 
 const COLOR_WORDS: Record<string, string> = {
+  'washed black': 'Washed Black',
   black: 'Black', charcoal: 'Charcoal', grey: 'Charcoal', gray: 'Charcoal',
   bone: 'Bone', white: 'Bone', cream: 'Bone', offwhite: 'Bone', 'off-white': 'Bone',
   olive: 'Olive', green: 'Olive', sand: 'Sand', beige: 'Sand', tan: 'Sand',
-  mocha: 'Mocha', brown: 'Mocha', chocolate: 'Chocolate',
+  indigo: 'Indigo', mocha: 'Mocha', brown: 'Mocha', chocolate: 'Chocolate',
 }
 const CATEGORY_WORDS: Record<string, string> = {
   hoodie: 'Hoodies', hoodies: 'Hoodies', 'zip hoodie': 'Hoodies',
   tee: 'Oversized T-Shirts', tees: 'Oversized T-Shirts', 't-shirt': 'Oversized T-Shirts', tshirt: 'Oversized T-Shirts', shirt: 'Oversized T-Shirts',
   jacket: 'Jackets', jackets: 'Jackets', bomber: 'Jackets', overshirt: 'Jackets', shell: 'Jackets', outerwear: 'Jackets',
+  jeans: 'Jeans', denim: 'Jeans',
   cargo: 'Cargo Pants', pants: 'Cargo Pants', trousers: 'Cargo Pants', cargos: 'Cargo Pants',
   sweatshirt: 'Sweatshirts', crewneck: 'Sweatshirts', sweater: 'Sweatshirts',
   beanie: 'Accessories', cap: 'Accessories', hat: 'Accessories', tote: 'Accessories', bag: 'Accessories', accessory: 'Accessories', accessories: 'Accessories',
@@ -126,7 +133,8 @@ export function parseIntent(message: string): Record<string, unknown> {
   for (const [word, cat] of Object.entries(CATEGORY_WORDS)) {
     if (new RegExp(`\\b${word}\\b`).test(m)) { args.category = cat; break }
   }
-  const sizeMatch = m.match(/\b(?:size\s+)?(xxl|xl|xs|s|m|l)\b/)
+  const sizeMatch = m.match(/\b(?:size\s+)?(xxl|xl|xs|s|m|l)\b/) ??
+    m.match(/\b(?:size|waist)\s*(28|30|32|34|36)\b/)
   if (sizeMatch) {
     const s = sizeMatch[1].toUpperCase()
     // single letters only count when clearly about sizes
@@ -146,9 +154,40 @@ export function parseIntent(message: string): Record<string, unknown> {
 
 const PRODUCT_QUESTION_RE =
   /\b(hoodie|jacket|tee|t-?shirt|pant|pants|cargo|sweatshirt|crewneck|beanie|cap|hat|tote|accessor|size|sizes|stock|available|availability|price|prices|cost|budget|discount|sale|recommend|collection|new in|color|colour|stocked|inventory)\b/i
+const INVENTORY_QUESTION_RE = /\b(stock|in stock|available|availability|sizes?|sold out|inventory)\b/i
 
 export function isProductQuestion(message: string): boolean {
   return PRODUCT_QUESTION_RE.test(message) || /\$\s?\d/.test(message)
+}
+
+function getRequestedDetailTool(
+  message: string,
+  args: Record<string, unknown>
+): 'get_available_sizes' | 'get_available_colors' | 'get_product_price' | undefined {
+  if (/\bsizes?\b/i.test(message) && typeof args.size !== 'string') return 'get_available_sizes'
+  if (/\bcolou?rs?\b/i.test(message) && typeof args.color !== 'string') return 'get_available_colors'
+  if (/\b(?:price|prices|cost|how much)\b/i.test(message)) return 'get_product_price'
+  return undefined
+}
+
+function fallbackGeneralReply(message: string): string {
+  const m = message.toLowerCase()
+  if (/\b(shipping|delivery)\b/.test(m)) {
+    return 'Shipping is $9.99, or free on orders over $150.00. Delivery takes 3-5 business days.'
+  }
+  if (/\b(return|returns|refund)\b/.test(m)) {
+    return 'Returns are accepted within 30 days for unworn items with tags attached.'
+  }
+  if (/\b(payment|pay|cash on delivery|cod)\b/.test(m)) {
+    return 'Cash on Delivery is available at checkout.'
+  }
+  if (/\b(order|buy|purchase|checkout)\b/.test(m)) {
+    return 'To order, add an item to your cart from its product page and complete checkout.'
+  }
+  if (/\b(hi|hello|hey|good morning|good afternoon|good evening)\b/.test(m)) {
+    return "Hey again! I'm VELORA's shopping assistant. What can I help you find today?"
+  }
+  return "I'm VELORA's shopping assistant. I can help with products, prices, sizes, stock, shipping, and returns. What can I help you with?"
 }
 
 // ---------------------------------------------------------------------------
@@ -156,15 +195,44 @@ export function isProductQuestion(message: string): boolean {
 // ---------------------------------------------------------------------------
 
 function templateReply(data: Record<string, unknown>): string {
-  const products = data.products as { name: string; price: string; available_colors?: string[] }[] | undefined
+  const products = data.products as {
+    name: string
+    price: string
+    available_colors?: string[]
+    sizes_in_stock?: string[]
+  }[] | undefined
   if (products && Array.isArray(products)) {
     if (products.length === 0) {
       return "I couldn't find anything matching that in the current drop. Try a different color, size or category - or ask me to recommend something in stock."
     }
     const lines = products
       .slice(0, 4)
-      .map((p) => `${p.name} - ${p.price}${p.available_colors?.length ? ` (${p.available_colors.join(', ')})` : ''}`)
+      .map((p) => {
+        const colors = p.available_colors?.length ? ` (${p.available_colors.join(', ')})` : ''
+        const sizes = p.sizes_in_stock?.length ? ` | sizes ${p.sizes_in_stock.join(', ')}` : ''
+        return `${p.name} - ${p.price}${colors}${sizes}`
+      })
     return `Here's what I found in our live inventory:\n${lines.map((l) => `- ${l}`).join('\n')}\nTap any card below to open the product page.`
+  }
+  if (typeof data.product === 'string' && typeof data.current_price === 'string') {
+    const discount = typeof data.discount === 'string' ? ` (${data.discount})` : ''
+    return `${data.product} is currently ${data.current_price}${discount}.`
+  }
+  if (typeof data.product === 'string' && Array.isArray(data.sizes)) {
+    const sizes = data.sizes as { size: string; stock: number; available: boolean }[]
+    const available = sizes.filter((size) => size.available)
+    if (available.length) {
+      return `Available sizes for ${data.product}: ${available.map((size) => `${size.size} (${size.stock} in stock)`).join(', ')}.`
+    }
+    return `${data.product} has no sizes in stock right now. Sizes in the catalog: ${sizes.map((size) => size.size).join(', ')}.`
+  }
+  if (typeof data.product === 'string' && Array.isArray(data.colors)) {
+    const colors = data.colors as { color: string; total_stock: number }[]
+    const available = colors.filter((color) => color.total_stock > 0)
+    if (available.length) {
+      return `Available colors for ${data.product}: ${available.map((color) => color.color).join(', ')}.`
+    }
+    return `${data.product} is currently out of stock in all listed colors.`
   }
   if (typeof data.stock === 'number' && typeof data.product === 'string') {
     const size = typeof data.size === 'string' ? ` in size ${data.size}` : ''
@@ -212,7 +280,7 @@ export async function runChatAgent(history: ChatMessage[], message: string): Pro
   // ---- Stage 1: decide (LLM) ----
   try {
     const raw = await llmComplete([
-      { role: 'assistant', content: SYSTEM_DECIDE },
+      { role: 'system', content: SYSTEM_DECIDE },
       ...trimmedHistory,
       { role: 'user', content: message },
     ])
@@ -234,24 +302,72 @@ export async function runChatAgent(history: ChatMessage[], message: string): Pro
 
   // ---- Guardrail: product question answered without a tool -> force a verified search ----
   const wantsTool = decision?.tool && decision.tool !== ''
+  if (!llmUp && !isProductQuestion(message)) {
+    return {
+      reply: fallbackGeneralReply(message),
+      products: [],
+      toolsUsed: [],
+      degraded: true,
+      inventoryStatus: 'not_checked',
+    }
+  }
+
   if (!llmUp || (!wantsTool && isProductQuestion(message))) {
     const args = parseIntent(message)
-    const result = await executeTool('search_products', args)
-    const toolsUsed = llmUp ? ['search_products'] : ['search_products']
-    // If the LLM is up, still try to compose from verified data; else template.
+    let toolName = 'search_products'
+    let result: ToolResult | undefined
+    const detailTool = getRequestedDetailTool(message, args)
+
+    if (detailTool) {
+      const match = await resolveProductForQuestion(message)
+      if (!match.verified) {
+        return {
+          reply: templateReply({ error: 'The inventory lookup failed.' }),
+          products: [],
+          toolsUsed: [],
+          degraded: true,
+          inventoryStatus: 'unverified',
+        }
+      }
+      if (match.candidates.length > 0) {
+        return {
+          reply: `I found a few products that could match: ${match.candidates.join(', ')}. Which one did you mean?`,
+          products: [],
+          toolsUsed: [],
+          degraded: true,
+          inventoryStatus: 'not_checked',
+        }
+      }
+      if (match.product) {
+        toolName = detailTool
+        result = await executeTool(detailTool, {
+          product: match.product,
+          ...(typeof args.color === 'string' ? { color: args.color } : {}),
+        })
+      }
+    }
+
+    if (!result && INVENTORY_QUESTION_RE.test(message) && !detailTool) {
+      toolName = 'check_inventory'
+      result = await checkInventoryForQuestion(message, args)
+    }
+    if (!result) result = await executeTool(toolName, args)
+
+    const inventoryStatus = result.verified ? 'verified' : 'unverified'
     if (llmUp) {
       try {
-        const reply = await composeFromTool(message, 'search_products', result.data)
-        return { reply, products: result.cards, toolsUsed, degraded: false }
+        const reply = await composeFromTool(message, toolName, result.data)
+        return { reply, products: result.cards, toolsUsed: [toolName], degraded: false, inventoryStatus }
       } catch {
-        /* fall through to template */
+        // Use the verified database result when the model cannot compose it.
       }
     }
     return {
       reply: templateReply(result.data),
       products: result.cards,
-      toolsUsed,
+      toolsUsed: [toolName],
       degraded: !llmUp,
+      inventoryStatus,
     }
   }
 
@@ -259,7 +375,7 @@ export async function runChatAgent(history: ChatMessage[], message: string): Pro
   if (!wantsTool) {
     const reply = decision?.reply?.trim()
     if (reply && reply.length > 0) {
-      return { reply, products: [], toolsUsed: [], degraded: false }
+      return { reply, products: [], toolsUsed: [], degraded: false, inventoryStatus: 'not_checked' }
     }
     // No usable reply at all -> verified search fallback
     const args = parseIntent(message)
@@ -269,6 +385,7 @@ export async function runChatAgent(history: ChatMessage[], message: string): Pro
       products: result.cards,
       toolsUsed: ['search_products'],
       degraded: false,
+      inventoryStatus: result.verified ? 'verified' : 'unverified',
     }
   }
 
@@ -280,13 +397,20 @@ export async function runChatAgent(history: ChatMessage[], message: string): Pro
   // ---- Stage 2: compose from verified results ----
   try {
     const reply = await composeFromTool(message, toolName, result.data)
-    return { reply, products: result.cards, toolsUsed: [toolName], degraded: false }
+    return {
+      reply,
+      products: result.cards,
+      toolsUsed: [toolName],
+      degraded: false,
+      inventoryStatus: result.verified ? 'verified' : 'unverified',
+    }
   } catch {
     return {
       reply: templateReply(result.data),
       products: result.cards,
       toolsUsed: [toolName],
       degraded: true,
+      inventoryStatus: result.verified ? 'verified' : 'unverified',
     }
   }
 }
@@ -297,7 +421,7 @@ async function composeFromTool(
   data: Record<string, unknown>
 ): Promise<string> {
   const raw = await llmComplete([
-    { role: 'assistant', content: SYSTEM_COMPOSE },
+    { role: 'system', content: SYSTEM_COMPOSE },
     {
       role: 'user',
       content: `Customer asked: "${message}"\n\nVerified result from the "${toolName}" database tool:\n${JSON.stringify(

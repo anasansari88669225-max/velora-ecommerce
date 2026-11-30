@@ -14,6 +14,7 @@ type WidgetMessage = {
   content: string
   products?: ChatProductCard[]
   degraded?: boolean
+  inventoryStatus?: ChatResponse['inventoryStatus']
 }
 
 const WELCOME: WidgetMessage = {
@@ -70,25 +71,37 @@ export function ChatWidget() {
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
-  const historyLoaded = useRef(false)
+  const historyRestored = useRef(false)
 
   // restore session history
   useEffect(() => {
-    if (historyLoaded.current) return
-    historyLoaded.current = true
+    let frame: number | undefined
     try {
       const raw = sessionStorage.getItem(STORAGE_KEY)
       if (raw) {
         const parsed = JSON.parse(raw) as WidgetMessage[]
-        if (Array.isArray(parsed) && parsed.length > 0) setMessages(parsed)
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          frame = window.requestAnimationFrame(() => {
+            historyRestored.current = true
+            setMessages(parsed)
+          })
+        } else {
+          historyRestored.current = true
+        }
+      } else {
+        historyRestored.current = true
       }
     } catch {
-      // corrupted storage - start fresh
+      historyRestored.current = true
+    }
+    return () => {
+      if (frame !== undefined) window.cancelAnimationFrame(frame)
     }
   }, [])
 
   // persist history
   useEffect(() => {
+    if (!historyRestored.current) return
     try {
       sessionStorage.setItem(STORAGE_KEY, JSON.stringify(messages))
     } catch {
@@ -124,7 +137,13 @@ export function ChatWidget() {
       const data = (await res.json()) as ChatResponse
       setMessages((m) => [
         ...m,
-        { role: 'assistant', content: data.reply, products: data.products?.slice(0, 4), degraded: data.degraded },
+        {
+          role: 'assistant',
+          content: data.reply,
+          products: data.products?.slice(0, 4),
+          degraded: data.degraded,
+          inventoryStatus: data.inventoryStatus,
+        },
       ])
     } catch {
       setMessages((m) => [
@@ -228,9 +247,14 @@ export function ChatWidget() {
                       )}
                     >
                       {m.content}
-                      {m.degraded && (
+                      {m.inventoryStatus === 'verified' && (
                         <span className="block mt-1.5 text-[10px] uppercase tracking-wider opacity-60">
                           Generated from verified inventory data
+                        </span>
+                      )}
+                      {m.inventoryStatus === 'unverified' && (
+                        <span className="block mt-1.5 text-[10px] uppercase tracking-wider opacity-60">
+                          Inventory could not be verified
                         </span>
                       )}
                     </div>

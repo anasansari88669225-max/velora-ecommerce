@@ -13,42 +13,80 @@
  * runs the same verified tools and produces a templated reply, so the
  * assistant never invents inventory and still answers from the database.
  */
+import OpenAI from 'openai'
 import { checkInventoryForQuestion, executeTool, resolveProductForQuestion, TOOL_DEFS } from '@/lib/ai/tools'
 import type { ChatMessage, ChatResponse } from '@/lib/types'
 import type { ToolResult } from '@/lib/ai/tools'
 
 const LLM_TIMEOUT_MS = 45_000
 
-/** Low-level model call. The local Python service is used on the backend only. */
-async function llmComplete(
-  messages: { role: 'system' | 'assistant' | 'user'; content: string }[]
-): Promise<string> {
-  const serviceUrl = process.env.AI_SERVICE_URL?.trim()
-  if (!serviceUrl) throw new Error('AI_SERVICE_NOT_CONFIGURED')
+type QwenMessage =
+  | { role: 'system'; content: string }
+  | { role: 'assistant'; content: string }
+  | { role: 'user'; content: string }
 
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), LLM_TIMEOUT_MS)
-
-  let response: globalThis.Response
-  try {
-    response = await fetch(`${serviceUrl.replace(/\/$/, '')}/generate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages, max_new_tokens: 192 }),
-      signal: controller.signal,
-      cache: 'no-store',
-    })
-  } catch (err) {
-    if (controller.signal.aborted) throw new Error('LLM_TIMEOUT')
-    throw err
-  } finally {
-    clearTimeout(timeout)
+function getQwenClient(): { client: OpenAI; model: string } {
+  const apiKey = process.env.DASHSCOPE_API_KEY?.trim()
+  const configuredBaseUrl = process.env.QWEN_BASE_URL?.trim()
+  const model = process.env.QWEN_MODEL?.trim()
+  if (!apiKey || !configuredBaseUrl || !model) {
+    throw new Error('QWEN_CONFIGURATION_MISSING')
   }
 
-  if (!response.ok) throw new Error(`AI_SERVICE_HTTP_${response.status}`)
-  const result = (await response.json()) as { text?: unknown }
-  const content = typeof result.text === 'string' ? result.text : ''
-  if (!content.trim()) throw new Error('EMPTY_LLM_RESPONSE')
+  let baseUrl: URL
+  try {
+    baseUrl = new URL(configuredBaseUrl)
+  } catch {
+    throw new Error('QWEN_BASE_URL_INVALID')
+  }
+  if (
+    baseUrl.protocol !== 'https:' ||
+    baseUrl.username ||
+    baseUrl.password ||
+    baseUrl.search ||
+    baseUrl.hash
+  ) {
+    throw new Error('QWEN_BASE_URL_INVALID')
+  }
+
+  return {
+    client: new OpenAI({
+      apiKey,
+      baseURL: baseUrl.toString().replace(/\/$/, ''),
+      timeout: LLM_TIMEOUT_MS,
+      maxRetries: 0,
+    }),
+    model,
+  }
+}
+
+function logQwenFailure(stage: 'decide' | 'compose', error: unknown): void {
+  const errorName = error instanceof Error ? error.name : 'UnknownError'
+  const code =
+    error instanceof Error &&
+    /^(QWEN_CONFIGURATION_MISSING|QWEN_BASE_URL_INVALID|EMPTY_LLM_RESPONSE)$/.test(error.message)
+      ? error.message
+      : undefined
+  const status =
+    typeof error === 'object' && error !== null && 'status' in error && typeof error.status === 'number'
+      ? error.status
+      : undefined
+  console.warn('[velora-qwen] request failed', { stage, errorName, code, status })
+}
+
+/** Call Alibaba Cloud Model Studio through its OpenAI-compatible API on the server. */
+async function llmComplete(
+  messages: QwenMessage[]
+): Promise<string> {
+  const { client, model } = getQwenClient()
+  const completion = await client.chat.completions.create({
+    model,
+    messages,
+    max_tokens: 192,
+    temperature: 0,
+  })
+  const content = completion.choices[0]?.message.content
+  if (typeof content !== 'string' || !content.trim()) throw new Error('EMPTY_LLM_RESPONSE')
   return content.trim()
 }
 
@@ -281,7 +319,11 @@ export async function runChatAgent(history: ChatMessage[], message: string): Pro
   try {
     const raw = await llmComplete([
       { role: 'system', content: SYSTEM_DECIDE },
-      ...trimmedHistory,
+      ...trimmedHistory.map((entry): QwenMessage =>
+        entry.role === 'user'
+          ? { role: 'user', content: entry.content }
+          : { role: 'assistant', content: entry.content }
+      ),
       { role: 'user', content: message },
     ])
     const parsed = extractJson(raw)
@@ -296,7 +338,8 @@ export async function runChatAgent(history: ChatMessage[], message: string): Pro
       // Model ignored the protocol - treat as direct reply only if safe.
       decision = { reply: isProductQuestion(message) ? undefined : raw }
     }
-  } catch {
+  } catch (error) {
+    logQwenFailure('decide', error)
     llmUp = false
   }
 
@@ -358,7 +401,8 @@ export async function runChatAgent(history: ChatMessage[], message: string): Pro
       try {
         const reply = await composeFromTool(message, toolName, result.data)
         return { reply, products: result.cards, toolsUsed: [toolName], degraded: false, inventoryStatus }
-      } catch {
+      } catch (error) {
+        logQwenFailure('compose', error)
         // Use the verified database result when the model cannot compose it.
       }
     }
@@ -405,7 +449,8 @@ export async function runChatAgent(history: ChatMessage[], message: string): Pro
         degraded: false,
         inventoryStatus: 'verified',
       }
-    } catch {
+    } catch (error) {
+      logQwenFailure('compose', error)
       return {
         reply: templateReply(result.data),
         products: result.cards,

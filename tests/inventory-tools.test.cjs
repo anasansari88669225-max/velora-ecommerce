@@ -6,12 +6,14 @@ const path = require('node:path')
 const test = require('node:test')
 
 const projectRoot = path.resolve(__dirname, '..')
+for (const name of ['DASHSCOPE_API_KEY', 'QWEN_BASE_URL', 'QWEN_MODEL']) {
+  delete process.env[name]
+}
 if (
   process.env.RUN_INVENTORY_DB_FAILURE !== '1' &&
   process.env.RUN_UNVERIFIED_TOOL_FAILURE !== '1'
 ) {
   process.env.DATABASE_URL = 'file:../db/custom.db'
-  process.env.AI_SERVICE_URL = 'http://127.0.0.1:8000'
 }
 
 const originalResolveFilename = Module._resolveFilename
@@ -43,7 +45,6 @@ const { listProducts } = require('../src/lib/services/catalog.ts')
 if (process.env.RUN_INVENTORY_DB_FAILURE === '1') {
   ;(async () => {
     const result = await executeTool('check_inventory', { product: '[DEMO] Apex Street Hoodie' })
-    process.env.AI_SERVICE_URL = ''
     const chat = await runChatAgent([], 'Is the [DEMO] Apex Street Hoodie in stock?')
     process.stdout.write(JSON.stringify({
       verified: result.verified,
@@ -54,15 +55,23 @@ if (process.env.RUN_INVENTORY_DB_FAILURE === '1') {
   })()
 } else if (process.env.RUN_UNVERIFIED_TOOL_FAILURE === '1') {
   ;(async () => {
+    process.env.DASHSCOPE_API_KEY = 'test-api-key'
+    process.env.QWEN_BASE_URL = 'https://qwen.test/compatible-mode/v1'
+    process.env.QWEN_MODEL = 'test-model'
     let requestCount = 0
     global.fetch = async () => {
       requestCount += 1
       return new Response(
         JSON.stringify({
-          text: JSON.stringify({
-            tool: 'check_inventory',
-            arguments: { product: '[DEMO] Apex Street Hoodie' },
-          }),
+          choices: [{
+            message: {
+              role: 'assistant',
+              content: JSON.stringify({
+                tool: 'check_inventory',
+                arguments: { product: '[DEMO] Apex Street Hoodie' },
+              }),
+            },
+          }],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       )
@@ -183,16 +192,23 @@ if (process.env.RUN_INVENTORY_DB_FAILURE === '1') {
   test('agent marks successful database tool results as verified', async () => {
     const originalFetch = global.fetch
     let requestCount = 0
+    process.env.DASHSCOPE_API_KEY = 'test-api-key'
+    process.env.QWEN_BASE_URL = 'https://qwen.test/compatible-mode/v1'
+    process.env.QWEN_MODEL = 'test-model'
     global.fetch = async (_url, options) => {
       requestCount += 1
-      const request = JSON.parse(options.body)
-      const text = requestCount === 1
+      const request = JSON.parse(String(options.body))
+      assert.equal(request.model, 'test-model')
+      assert.equal(request.messages[0].role, 'system')
+      const content = requestCount === 1
         ? JSON.stringify({
             tool: 'check_inventory',
             arguments: { product: '[DEMO] Apex Street Hoodie', color: 'Black', size: 'M' },
           })
         : 'There are 6 in stock.'
-      return new Response(JSON.stringify({ text }), {
+      return new Response(JSON.stringify({
+        choices: [{ message: { role: 'assistant', content } }],
+      }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       })
@@ -204,78 +220,74 @@ if (process.env.RUN_INVENTORY_DB_FAILURE === '1') {
       assert.deepEqual(response.toolsUsed, ['check_inventory'])
     } finally {
       global.fetch = originalFetch
+      delete process.env.DASHSCOPE_API_KEY
+      delete process.env.QWEN_BASE_URL
+      delete process.env.QWEN_MODEL
+    }
+  })
+
+  test('unavailable Qwen API falls back without exposing provider errors', async () => {
+    const originalFetch = global.fetch
+    process.env.DASHSCOPE_API_KEY = 'test-api-key'
+    process.env.QWEN_BASE_URL = 'https://qwen.test/compatible-mode/v1'
+    process.env.QWEN_MODEL = 'test-model'
+    global.fetch = async () => new Response(
+      JSON.stringify({ error: { message: 'provider unavailable' } }),
+      { status: 503, headers: { 'Content-Type': 'application/json' } }
+    )
+
+    try {
+      const response = await runChatAgent([], 'hey again')
+      assert.match(response.reply, /Hey again!/)
+      assert.equal(response.degraded, true)
+      assert.deepEqual(response.toolsUsed, [])
+    } finally {
+      global.fetch = originalFetch
+      delete process.env.DASHSCOPE_API_KEY
+      delete process.env.QWEN_BASE_URL
+      delete process.env.QWEN_MODEL
     }
   })
 
   test('model-unavailable inventory fallback checks the exact matched variant', async () => {
-    const originalServiceUrl = process.env.AI_SERVICE_URL
-    process.env.AI_SERVICE_URL = ''
-    try {
-      const response = await runChatAgent(
-        [],
-        'Is the [DEMO] Apex Street Hoodie available in Black size M?'
-      )
-      assert.equal(response.inventoryStatus, 'verified')
-      assert.deepEqual(response.toolsUsed, ['check_inventory'])
-      assert.match(response.reply, /6 left/)
-    } finally {
-      process.env.AI_SERVICE_URL = originalServiceUrl
-    }
+    const response = await runChatAgent(
+      [],
+      'Is the [DEMO] Apex Street Hoodie available in Black size M?'
+    )
+    assert.equal(response.inventoryStatus, 'verified')
+    assert.deepEqual(response.toolsUsed, ['check_inventory'])
+    assert.match(response.reply, /6 left/)
   })
 
   test('model-unavailable greeting does not run a product search', async () => {
-    const originalServiceUrl = process.env.AI_SERVICE_URL
-    process.env.AI_SERVICE_URL = ''
-    try {
-      const response = await runChatAgent([], 'hey again')
-      assert.match(response.reply, /Hey again!/)
-      assert.deepEqual(response.toolsUsed, [])
-      assert.equal(response.inventoryStatus, 'not_checked')
-    } finally {
-      process.env.AI_SERVICE_URL = originalServiceUrl
-    }
+    const response = await runChatAgent([], 'hey again')
+    assert.match(response.reply, /Hey again!/)
+    assert.deepEqual(response.toolsUsed, [])
+    assert.equal(response.inventoryStatus, 'not_checked')
   })
 
   test('model-unavailable size question returns verified sizes for an exact product', async () => {
-    const originalServiceUrl = process.env.AI_SERVICE_URL
-    process.env.AI_SERVICE_URL = ''
-    try {
-      const response = await runChatAgent([], 'What sizes are available for the Apex Oversized Hoodie?')
-      assert.equal(response.inventoryStatus, 'verified')
-      assert.deepEqual(response.toolsUsed, ['get_available_sizes'])
-      assert.match(response.reply, /Available sizes for Apex Oversized Hoodie:/)
-      assert.doesNotMatch(response.reply, /couldn't verify/i)
-    } finally {
-      process.env.AI_SERVICE_URL = originalServiceUrl
-    }
+    const response = await runChatAgent([], 'What sizes are available for the Apex Oversized Hoodie?')
+    assert.equal(response.inventoryStatus, 'verified')
+    assert.deepEqual(response.toolsUsed, ['get_available_sizes'])
+    assert.match(response.reply, /Available sizes for Apex Oversized Hoodie:/)
+    assert.doesNotMatch(response.reply, /couldn't verify/i)
   })
 
   test('model-unavailable price question returns only the exact product price', async () => {
-    const originalServiceUrl = process.env.AI_SERVICE_URL
-    process.env.AI_SERVICE_URL = ''
-    try {
-      const response = await runChatAgent([], 'What is the price of the Apex Oversized Hoodie?')
-      assert.equal(response.inventoryStatus, 'verified')
-      assert.deepEqual(response.toolsUsed, ['get_product_price'])
-      assert.match(response.reply, /Apex Oversized Hoodie is currently \$92\.00/)
-      assert.doesNotMatch(response.reply, /Heritage Zip Hoodie/)
-    } finally {
-      process.env.AI_SERVICE_URL = originalServiceUrl
-    }
+    const response = await runChatAgent([], 'What is the price of the Apex Oversized Hoodie?')
+    assert.equal(response.inventoryStatus, 'verified')
+    assert.deepEqual(response.toolsUsed, ['get_product_price'])
+    assert.match(response.reply, /Apex Oversized Hoodie is currently \$92\.00/)
+    assert.doesNotMatch(response.reply, /Heritage Zip Hoodie/)
   })
 
   test('ambiguous product questions ask for clarification without claiming inventory status', async () => {
-    const originalServiceUrl = process.env.AI_SERVICE_URL
-    process.env.AI_SERVICE_URL = ''
-    try {
-      const response = await runChatAgent([], 'What sizes are available for the Apex hoodie?')
-      assert.equal(response.inventoryStatus, 'not_checked')
-      assert.deepEqual(response.toolsUsed, [])
-      assert.match(response.reply, /Apex Street Hoodie/)
-      assert.match(response.reply, /Apex Oversized Hoodie/)
-    } finally {
-      process.env.AI_SERVICE_URL = originalServiceUrl
-    }
+    const response = await runChatAgent([], 'What sizes are available for the Apex hoodie?')
+    assert.equal(response.inventoryStatus, 'not_checked')
+    assert.deepEqual(response.toolsUsed, [])
+    assert.match(response.reply, /Apex Street Hoodie/)
+    assert.match(response.reply, /Apex Oversized Hoodie/)
   })
 
   test('database connection failure is returned as unverified', () => {
@@ -304,7 +316,6 @@ if (process.env.RUN_INVENTORY_DB_FAILURE === '1') {
       env: {
         ...process.env,
         DATABASE_URL: 'file:../missing-demo-test-db/missing.db',
-        AI_SERVICE_URL: 'http://127.0.0.1:8000',
         RUN_UNVERIFIED_TOOL_FAILURE: '1',
       },
     })

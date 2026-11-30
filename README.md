@@ -14,7 +14,7 @@ database stock — never hallucinated product data.
 bun install
 
 # 2. Configure environment (see Environment Variables below)
-cp .env.example .env    # then edit .env and set JWT_SECRET
+# Add the Qwen settings to the ignored .env.local file; preserve any existing .env
 
 # 3. Create the database schema
 bun run db:push
@@ -41,27 +41,35 @@ These credentials are for local demos only; rotate or remove the seeded accounts
 Production secrets are provided through environment variables, not source code. Use these files
 to configure the application:
 
-### `.env` (local values; do not commit)
+### `.env.local` (recommended for local secrets; do not commit)
 
-| Variable       | Value / Placeholder                                                       |
-| -------------- | ------------------------------------------------------------------------- |
-| `DATABASE_URL` | `file:../db/custom.db` (SQLite path relative to `prisma/schema.prisma`)  |
-| `JWT_SECRET`   | Your long random string (min 32 chars); required in production           |
-| `AI_SERVICE_URL` | `http://127.0.0.1:8000` (local model service)                          |
+| Variable            | Value / Placeholder                                                     |
+| ------------------- | ----------------------------------------------------------------------- |
+| `DATABASE_URL`      | `file:../db/custom.db` (SQLite path relative to `prisma/schema.prisma`) |
+| `JWT_SECRET`        | Your long random string (min 32 chars); required in production          |
+| `DASHSCOPE_API_KEY` | Your Model Studio API key                                               |
+| `QWEN_BASE_URL`     | OpenAI-compatible endpoint for the same region/workspace as the key    |
+| `QWEN_MODEL`        | A Qwen chat model enabled for that workspace                           |
 
 ### `.env.example` (committed template with placeholders)
 
-| Variable       | Placeholder                                              |
-| -------------- | -------------------------------------------------------- |
-| `DATABASE_URL` | `file:../db/custom.db`                                   |
-| `JWT_SECRET`   | `replace_with_your_long_random_secret_min_32_chars`      |
-| `AI_SERVICE_URL` | `http://127.0.0.1:8000`                                |
+| Variable            | Placeholder                                         |
+| ------------------- | --------------------------------------------------- |
+| `DATABASE_URL`      | `file:../db/custom.db`                              |
+| `JWT_SECRET`        | `replace_with_your_long_random_secret_min_32_chars` |
+| `DASHSCOPE_API_KEY` | `your_api_key_here`                                 |
+| `QWEN_BASE_URL`     | `your_region_compatible_base_url`                  |
+| `QWEN_MODEL`        | `your_available_qwen_model`                        |
 
-To rotate the secret, change `JWT_SECRET` in `.env` and restart the server. `.gitignore` ignores
-`.env*` except `.env.example`; this does not untrack files that were already committed or erase
-older versions from Git history.
+Copy the three Qwen settings from `.env.example` into `.env.local` and replace the placeholders.
+Get the OpenAI-compatible base URL from Alibaba Cloud Model Studio for the same region/workspace
+that issued the API key; choose a chat-capable Qwen model available there. Use the base URL ending
+at the API's `/v1` path (not the `/chat/completions` route), and use HTTPS. See the
+[official compatibility documentation](https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope).
+Do not add a `NEXT_PUBLIC_` prefix. `.gitignore` ignores `.env*` except `.env.example`; this does
+not untrack files that were already committed or erase older versions from Git history.
 The standalone build excludes environment files. `npm run start` loads the project-root env files
-for local use; deployments should provide secrets and service URLs through their host environment.
+for local use; deployments should provide secrets through their host environment.
 
 The existing full seed script (`prisma/seed.ts`) resets tables and is not suitable for adding
 inventory to an existing database. Use `npm run db:seed-demo`; it upserts only the `[DEMO]`
@@ -80,10 +88,10 @@ This build targets the sandbox runtime, which runs **Next.js 16 (App Router) + T
 | ORM / DB   | Prisma + SQLite (schema is 1:1 portable to PostgreSQL — see note below)                     |
 | Auth       | JWT (jose, HS256) in httpOnly cookies + bcrypt password hashing + role-based authorization  |
 | Validation | zod schemas on every mutating endpoint (Pydantic-equivalent)                                 |
-| AI         | Official Hugging Face `Qwen/Qwen3-1.7B` via a local Python/Transformers service (CPU-only) |
+| AI         | Alibaba Cloud Model Studio Qwen Chat Completions via the official `openai` SDK             |
 | State      | Zustand (auth/session) + TanStack Query (server state)                                       |
 
-### PostgreSQL / local model note (for local deployment)
+### Database / AI provider note
 
 The data layer was written against Prisma with an integer-cents price policy and standard
 relations, so switching to PostgreSQL is a datasource change only:
@@ -96,11 +104,11 @@ datasource db {
 ```
 
 The chatbot backend (`src/lib/ai/`) keeps a two-stage, database-grounded agent loop:
-tool decision and grounded composition. It connects to the local FastAPI service at
-`AI_SERVICE_URL` and never sends database credentials or arbitrary database access to Qwen.
-The tool functions, grounding prompts, deterministic fallback parser, and rate limiting remain
-unchanged. If the local model is unreachable, the chatbot automatically falls back to the
-deterministic intent parser and still answers from verified inventory (marked `degraded`).
+tool decision and grounded composition. It calls Model Studio using server-only environment
+variables and the OpenAI-compatible Chat Completions API. The model uses the existing JSON
+protocol; the backend—not the model—executes the allowlisted Prisma tools. It never sends database
+credentials or unrestricted database access to Qwen. If the API is unavailable or unconfigured,
+the deterministic intent parser still answers from verified inventory (marked `degraded`).
 
 ---
 
@@ -232,7 +240,8 @@ public/images/              Generated brand imagery (26 assets + MANIFEST.json)
 - Admin dashboard: revenue stats, product CRUD with variant builder + image upload, bulk
   inventory editing, order status management (cancel restocks), category CRUD
 - AI assistant routes product and inventory questions through backend database tools; live Qwen
-  inference requires the separate local model service, with a verified-data fallback when offline
+  inference requires valid Model Studio credentials and a matching regional endpoint, with a
+  verified-data fallback when the API is unavailable
 - Responsive storefront layouts for mobile and desktop
 
 ## Notes
@@ -240,7 +249,7 @@ public/images/              Generated brand imagery (26 assets + MANIFEST.json)
 - Payment is intentionally Cash on Delivery only (clearly labeled development checkout); no
   fake card processing is simulated.
 - Node regression tests are in `tests/`; Python request-schema tests are in
-  `ai-service/tests/`. These do not download or load Qwen. Test live inference separately after
-  starting the local model service and confirming its `/health` endpoint reports `ok`.
+  `ai-service/tests/`. These do not call the live Qwen API. Test live inference separately after
+  configuring the Model Studio key, matching base URL, and an available Qwen chat model.
 - Demo data is clearly identified: the seed script inserts the catalog, users, and three
   historical orders (VLR-2025-0001..0003).

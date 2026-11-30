@@ -23,8 +23,17 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
   })
-  const data = await res.json().catch(() => null)
-  if (!res.ok) throw new Error((data as { error?: string })?.error ?? `Request failed (${res.status})`)
+  let data: unknown
+  try {
+    data = await res.json()
+  } catch {
+    if (res.ok) throw new Error('The server returned an invalid response.')
+  }
+  const message =
+    typeof data === 'object' && data !== null && 'error' in data && typeof data.error === 'string'
+      ? data.error
+      : `Request failed (${res.status})`
+  if (!res.ok) throw new Error(message)
   return data as T
 }
 

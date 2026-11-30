@@ -354,7 +354,7 @@ export async function runChatAgent(history: ChatMessage[], message: string): Pro
     if (!result) result = await executeTool(toolName, args)
 
     const inventoryStatus = result.verified ? 'verified' : 'unverified'
-    if (llmUp) {
+    if (llmUp && result.verified) {
       try {
         const reply = await composeFromTool(message, toolName, result.data)
         return { reply, products: result.cards, toolsUsed: [toolName], degraded: false, inventoryStatus }
@@ -366,7 +366,7 @@ export async function runChatAgent(history: ChatMessage[], message: string): Pro
       reply: templateReply(result.data),
       products: result.cards,
       toolsUsed: [toolName],
-      degraded: !llmUp,
+      degraded: !llmUp || !result.verified,
       inventoryStatus,
     }
   }
@@ -395,23 +395,32 @@ export async function runChatAgent(history: ChatMessage[], message: string): Pro
   const result = await executeTool(toolName, toolArgs)
 
   // ---- Stage 2: compose from verified results ----
-  try {
-    const reply = await composeFromTool(message, toolName, result.data)
-    return {
-      reply,
-      products: result.cards,
-      toolsUsed: [toolName],
-      degraded: false,
-      inventoryStatus: result.verified ? 'verified' : 'unverified',
+  if (result.verified) {
+    try {
+      const reply = await composeFromTool(message, toolName, result.data)
+      return {
+        reply,
+        products: result.cards,
+        toolsUsed: [toolName],
+        degraded: false,
+        inventoryStatus: 'verified',
+      }
+    } catch {
+      return {
+        reply: templateReply(result.data),
+        products: result.cards,
+        toolsUsed: [toolName],
+        degraded: true,
+        inventoryStatus: 'verified',
+      }
     }
-  } catch {
-    return {
-      reply: templateReply(result.data),
-      products: result.cards,
-      toolsUsed: [toolName],
-      degraded: true,
-      inventoryStatus: result.verified ? 'verified' : 'unverified',
-    }
+  }
+  return {
+    reply: templateReply(result.data),
+    products: result.cards,
+    toolsUsed: [toolName],
+    degraded: true,
+    inventoryStatus: 'unverified',
   }
 }
 

@@ -75,8 +75,6 @@ function SearchOverlay({ onClose }: { onClose: () => void }) {
     return () => clearTimeout(t)
   }, [q])
 
-  if (!open) return null
-
   return (
     <div className="absolute inset-x-0 top-full border-b border-border bg-popover/95 backdrop-blur supports-[backdrop-filter]:bg-popover/85">
       <div className="mx-auto max-w-3xl px-4 py-6">

@@ -159,6 +159,25 @@ export async function POST(req: Request) {
           include: orderInclude,
         })
 
+        if (user && body.saveAddress) {
+          const hasAddress = await tx.address.findFirst({ where: { userId: user.id } })
+          await tx.address.create({
+            data: {
+              userId: user.id,
+              label: 'Delivery',
+              fullName: body.name,
+              phone: body.phone,
+              line1: body.line1,
+              line2: body.line2 || null,
+              city: body.city,
+              state: body.state,
+              postalCode: body.postalCode,
+              country: body.country,
+              isDefault: !hasAddress,
+            },
+          })
+        }
+
         // clear the cart (items first via cascade on cart delete)
         await tx.cart.delete({ where: { id: cart.id } })
 
@@ -172,26 +191,6 @@ export async function POST(req: Request) {
       // one retry (e.g. order-number collision); stock tx rolled back safely
       if (err instanceof ApiError) throw err
       order = await createOrder()
-    }
-
-    // optionally remember the address for next time
-    if (user && body.saveAddress) {
-      const hasAddress = await db.address.findFirst({ where: { userId: user.id } })
-      await db.address.create({
-        data: {
-          userId: user.id,
-          label: 'Delivery',
-          fullName: body.name,
-          phone: body.phone,
-          line1: body.line1,
-          line2: body.line2 || null,
-          city: body.city,
-          state: body.state,
-          postalCode: body.postalCode,
-          country: body.country,
-          isDefault: !hasAddress,
-        },
-      })
     }
 
     return ok(toOrderView(order), 201)

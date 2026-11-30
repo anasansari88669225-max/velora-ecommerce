@@ -6,7 +6,10 @@ const path = require('node:path')
 const test = require('node:test')
 
 const projectRoot = path.resolve(__dirname, '..')
-if (process.env.RUN_INVENTORY_DB_FAILURE !== '1') {
+if (
+  process.env.RUN_INVENTORY_DB_FAILURE !== '1' &&
+  process.env.RUN_UNVERIFIED_TOOL_FAILURE !== '1'
+) {
   process.env.DATABASE_URL = 'file:../db/custom.db'
   process.env.AI_SERVICE_URL = 'http://127.0.0.1:8000'
 }
@@ -48,6 +51,37 @@ if (process.env.RUN_INVENTORY_DB_FAILURE === '1') {
       inventoryStatus: chat.inventoryStatus,
     }))
     process.exitCode = result.verified || chat.inventoryStatus !== 'unverified' ? 1 : 0
+  })()
+} else if (process.env.RUN_UNVERIFIED_TOOL_FAILURE === '1') {
+  ;(async () => {
+    let requestCount = 0
+    global.fetch = async () => {
+      requestCount += 1
+      return new Response(
+        JSON.stringify({
+          text: JSON.stringify({
+            tool: 'check_inventory',
+            arguments: { product: '[DEMO] Apex Street Hoodie' },
+          }),
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    }
+
+    const chat = await runChatAgent([], 'Is the [DEMO] Apex Street Hoodie in stock?')
+    process.stdout.write(JSON.stringify({
+      requestCount,
+      inventoryStatus: chat.inventoryStatus,
+      degraded: chat.degraded,
+      reply: chat.reply,
+    }))
+    process.exitCode =
+      requestCount !== 1 ||
+      chat.inventoryStatus !== 'unverified' ||
+      chat.degraded !== true ||
+      !/couldn't verify/i.test(chat.reply)
+        ? 1
+        : 0
   })()
 } else {
   test('search finds DEMO products through the catalog tool', async () => {
@@ -261,5 +295,30 @@ if (process.env.RUN_INVENTORY_DB_FAILURE === '1') {
       hasError: true,
       inventoryStatus: 'unverified',
     })
+  })
+
+  test('unverified tool results are not sent back to the model for composition', () => {
+    const child = spawnSync(process.execPath, [__filename], {
+      cwd: projectRoot,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        DATABASE_URL: 'file:../missing-demo-test-db/missing.db',
+        AI_SERVICE_URL: 'http://127.0.0.1:8000',
+        RUN_UNVERIFIED_TOOL_FAILURE: '1',
+      },
+    })
+    assert.equal(child.status, 0, child.stderr)
+    const output = child.stdout.trim().split(/\r?\n/).pop()
+    const result = JSON.parse(output)
+    assert.deepEqual(
+      {
+        requestCount: result.requestCount,
+        inventoryStatus: result.inventoryStatus,
+        degraded: result.degraded,
+      },
+      { requestCount: 1, inventoryStatus: 'unverified', degraded: true }
+    )
+    assert.match(result.reply, /couldn't verify/i)
   })
 }

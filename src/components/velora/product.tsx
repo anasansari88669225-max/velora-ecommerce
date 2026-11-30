@@ -103,9 +103,15 @@ function ReviewsSection({ slug, summary }: { slug: string; summary: { avg: numbe
               onSubmit={(e) => {
                 e.preventDefault()
                 if (comment.trim().length < 2) return
-                submit.mutate({ rating: Number(rating), title: title || undefined, comment: comment.trim() })
-                setComment('')
-                setTitle('')
+                submit.mutate(
+                  { rating: Number(rating), title: title || undefined, comment: comment.trim() },
+                  {
+                    onSuccess: () => {
+                      setComment('')
+                      setTitle('')
+                    },
+                  }
+                )
               }}
             >
               <p className="font-semibold">Write a review</p>
@@ -151,7 +157,7 @@ function ReviewsSection({ slug, summary }: { slug: string; summary: { avg: numbe
 }
 
 export function ProductView({ slug }: { slug: string }) {
-  const { data: product, isLoading, error } = useProduct(slug)
+  const { data: product, isLoading, error, refetch } = useProduct(slug)
   const { data: related } = useRelated(slug)
   const addToCart = useAddToCart()
 
@@ -185,9 +191,18 @@ export function ProductView({ slug }: { slug: string }) {
     return (
       <div className="mx-auto max-w-7xl px-4 sm:px-6 py-10">
         <EmptyState
-          title="Product not found"
-          message="This piece may have sold out and left the catalog."
-          action={<Button className="uppercase tracking-wider" onClick={() => navigate('/shop')}>Back to Shop</Button>}
+          title="Unable to load product"
+          message="This piece may be unavailable, or we couldn't load it right now."
+          action={
+            <div className="flex flex-wrap justify-center gap-3">
+              <Button variant="outline" className="uppercase tracking-wider" onClick={() => void refetch()}>
+                Try Again
+              </Button>
+              <Button className="uppercase tracking-wider" onClick={() => navigate('/shop')}>
+                Back to Shop
+              </Button>
+            </div>
+          }
         />
       </div>
     )

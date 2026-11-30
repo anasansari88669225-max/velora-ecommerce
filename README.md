@@ -34,29 +34,34 @@ bun run dev             # http://localhost:3000
 | Customer | `demo@velora.store`  | `Demo123!`  |
 
 Admin dashboard: sign in as admin, then open `/#/admin` (also linked in the account menu).
+These credentials are for local demos only; rotate or remove the seeded accounts before public deployment.
 
 ## Environment Variables
 
-Secrets are **never hardcoded**. Two files control configuration:
+Production secrets are provided through environment variables, not source code. Use these files
+to configure the application:
 
-### `.env` (real values — ignored by Git via `.gitignore`)
+### `.env` (local values; do not commit)
 
-| Line | Variable        | Value / Placeholder                                             |
-| ---- | --------------- | --------------------------------------------------------------- |
-| 6    | `DATABASE_URL`  | `file:../db/custom.db` (SQLite path relative to `prisma/schema.prisma`) |
-| 10   | `JWT_SECRET`    | your long random string (min 32 chars) — signs auth sessions    |
-| 13   | `AI_SERVICE_URL`| `http://127.0.0.1:8000` (local model service) |
+| Variable       | Value / Placeholder                                                       |
+| -------------- | ------------------------------------------------------------------------- |
+| `DATABASE_URL` | `file:../db/custom.db` (SQLite path relative to `prisma/schema.prisma`)  |
+| `JWT_SECRET`   | Your long random string (min 32 chars); required in production           |
+| `AI_SERVICE_URL` | `http://127.0.0.1:8000` (local model service)                          |
 
 ### `.env.example` (committed template with placeholders)
 
-| Line | Variable        | Placeholder                                                     |
-| ---- | --------------- | --------------------------------------------------------------- |
-| 6    | `DATABASE_URL`  | `file:../db/custom.db`                                           |
-| 10   | `JWT_SECRET`    | `replace_with_your_long_random_secret_min_32_chars`             |
+| Variable       | Placeholder                                              |
+| -------------- | -------------------------------------------------------- |
+| `DATABASE_URL` | `file:../db/custom.db`                                   |
+| `JWT_SECRET`   | `replace_with_your_long_random_secret_min_32_chars`      |
+| `AI_SERVICE_URL` | `http://127.0.0.1:8000`                                |
 
-To rotate the secret, change `JWT_SECRET` on line 10 of `.env` and restart the server.
-`.gitignore` contains `.env*` with a `!.env.example` exception, so real secrets can never be
-committed while the example file stays in version control.
+To rotate the secret, change `JWT_SECRET` in `.env` and restart the server. `.gitignore` ignores
+`.env*` except `.env.example`; this does not untrack files that were already committed or erase
+older versions from Git history.
+The standalone build excludes environment files. `npm run start` loads the project-root env files
+for local use; deployments should provide secrets and service URLs through their host environment.
 
 The existing full seed script (`prisma/seed.ts`) resets tables and is not suitable for adding
 inventory to an existing database. Use `npm run db:seed-demo`; it upserts only the `[DEMO]`
@@ -217,7 +222,7 @@ src/components/velora/      header, footer, home, shop, product, cart, checkout,
 public/images/              Generated brand imagery (26 assets + MANIFEST.json)
 ```
 
-## Verified Behavior (end-to-end)
+## Implemented Features
 
 - Catalog browsing, filtering (category/color/size/price/gender), sorting, pagination, search
 - Variant-level selection with per-size SKU display and live stock hints ("Only 2 left")
@@ -226,15 +231,16 @@ public/images/              Generated brand imagery (26 assets + MANIFEST.json)
 - Registration/login/logout; order history with status timelines; public order tracking
 - Admin dashboard: revenue stats, product CRUD with variant builder + image upload, bulk
   inventory editing, order status management (cancel restocks), category CRUD
-- AI assistant verified against live stock (e.g. answers "olive XL bomber" with the exact
-  remaining count and SKU; sold-out requests return in-stock alternatives)
-- Mobile (390px) and desktop layouts; sticky footer; no horizontal scroll; no console errors
+- AI assistant routes product and inventory questions through backend database tools; live Qwen
+  inference requires the separate local model service, with a verified-data fallback when offline
+- Responsive storefront layouts for mobile and desktop
 
 ## Notes
 
 - Payment is intentionally Cash on Delivery only (clearly labeled development checkout); no
   fake card processing is simulated.
-- Automated Pytest-style suites are replaced in this environment by lint + strict TypeScript
-  + end-to-end browser verification of every flow listed above.
+- Node regression tests are in `tests/`; Python request-schema tests are in
+  `ai-service/tests/`. These do not download or load Qwen. Test live inference separately after
+  starting the local model service and confirming its `/health` endpoint reports `ok`.
 - Demo data is clearly identified: the seed script inserts the catalog, users, and three
   historical orders (VLR-2025-0001..0003).

@@ -259,6 +259,24 @@ if (process.env.RUN_INVENTORY_DB_FAILURE === '1') {
     assert.match(response.reply, /6 left/)
   })
 
+  test('model-unavailable recommendation uses verified in-stock recommendations', async () => {
+    const response = await runChatAgent([], 'Recommend an in-stock hoodie')
+    assert.deepEqual(response.toolsUsed, ['recommend_products'])
+    assert.equal(response.inventoryStatus, 'verified')
+    assert.ok(response.products.length > 0)
+    assert.ok(response.products.every((product) => product.stock > 0))
+    assert.match(response.reply, /in-stock picks/i)
+  })
+
+  test('model-unavailable unknown named product does not return unrelated category matches', async () => {
+    const response = await runChatAgent([], 'Do you have the Moonwalker Jacket?')
+    assert.deepEqual(response.toolsUsed, ['search_products'])
+    assert.equal(response.inventoryStatus, 'verified')
+    assert.deepEqual(response.products, [])
+    assert.match(response.reply, /couldn't find anything matching/i)
+    assert.doesNotMatch(response.reply, /Utility Bomber Jacket/)
+  })
+
   test('model-unavailable greeting does not run a product search', async () => {
     const response = await runChatAgent([], 'hey again')
     assert.match(response.reply, /Hey again!/)

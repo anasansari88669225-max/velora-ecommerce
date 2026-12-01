@@ -191,15 +191,15 @@ export function ProductView({ slug }: { slug: string }) {
     return (
       <div className="mx-auto max-w-7xl px-4 sm:px-6 py-10">
         <EmptyState
-          title="Unable to load product"
-          message="This piece may be unavailable, or we couldn't load it right now."
+          title="Product not found"
+          message="This piece may have sold out and left the catalog."
           action={
-            <div className="flex flex-wrap justify-center gap-3">
-              <Button variant="outline" className="uppercase tracking-wider" onClick={() => void refetch()}>
-                Try Again
-              </Button>
+            <div className="flex flex-col items-center gap-2">
               <Button className="uppercase tracking-wider" onClick={() => navigate('/shop')}>
                 Back to Shop
+              </Button>
+              <Button variant="link" size="sm" className="uppercase tracking-wider" onClick={() => void refetch()}>
+                Try Again
               </Button>
             </div>
           }

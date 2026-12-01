@@ -183,10 +183,29 @@ export function parseIntent(message: string): Record<string, unknown> {
   if (/\b(men|mens|man|male|guys?|boys?)\b/.test(m)) args.gender = 'MEN'
   else if (/\b(women|womens|woman|female|ladies?|girls?)\b/.test(m)) args.gender = 'WOMEN'
 
-  if (!args.category && !args.color && !args.max_price) {
-    const keywords = m.replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((w) => w.length > 3)
-    args.query = keywords.slice(0, 4).join(' ') || message.slice(0, 40)
-  }
+  const ignoredWords = new Set([
+    'a', 'an', 'the', 'is', 'are', 'do', 'does', 'did', 'you', 'we', 'our', 'me', 'my',
+    'your', 'have', 'has', 'had', 'any', 'some', 'something', 'anything', 'for', 'of',
+    'in', 'on', 'with', 'under', 'below', 'less', 'than', 'up', 'to', 'max', 'maximum',
+    'budget', 'cheaper', 'recommend', 'recommendation', 'recommendations', 'suggest',
+    'suggestion', 'suggestions', 'show', 'find', 'looking', 'want', 'need', 'please',
+    'can', 'could', 'would', 'what', 'which', 'who', 'this', 'that', 'available',
+    'availability', 'stock', 'stocked', 'inventory', 'price', 'prices', 'cost', 'how',
+    'much', 'size', 'sizes', 'color', 'colors', 'colour', 'colours', 'get', 'product',
+    'products', 'men', 'mens', 'man', 'male', 'women', 'womens', 'woman', 'female',
+    'unisex', 'xxl', 'xl', 'xs', 's', 'm', 'l', '28', '30', '32', '34', '36',
+  ])
+  const filterWords = new Set([
+    ...Object.keys(CATEGORY_WORDS).flatMap((word) => word.split(/[\s-]+/)),
+    ...Object.keys(COLOR_WORDS).flatMap((word) => word.split(/[\s-]+/)),
+  ])
+  const query = m
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((word) => word.length > 2 && !ignoredWords.has(word) && !filterWords.has(word))
+    .slice(0, 4)
+    .join(' ')
+  if (query) args.query = query
   return args
 }
 
@@ -233,6 +252,26 @@ function fallbackGeneralReply(message: string): string {
 // ---------------------------------------------------------------------------
 
 function templateReply(data: Record<string, unknown>): string {
+  const recommendations = data.recommendations as {
+    name: string
+    price: string
+    why?: string
+    available_colors?: string[]
+  }[] | undefined
+  if (recommendations && Array.isArray(recommendations)) {
+    if (recommendations.length === 0) {
+      return "I couldn't find any in-stock recommendations matching that. Try another category or budget."
+    }
+    const lines = recommendations
+      .slice(0, 4)
+      .map((product) => {
+        const colors = product.available_colors?.length ? ` (${product.available_colors.join(', ')})` : ''
+        const reason = product.why ? ` - ${product.why}` : ''
+        return `${product.name} - ${product.price}${colors}${reason}`
+      })
+    return `Here are a few in-stock picks:\n${lines.map((line) => `- ${line}`).join('\n')}\nTap any card below to open the product page.`
+  }
+
   const products = data.products as {
     name: string
     price: string
@@ -388,6 +427,16 @@ export async function runChatAgent(history: ChatMessage[], message: string): Pro
           ...(typeof args.color === 'string' ? { color: args.color } : {}),
         })
       }
+    }
+
+    if (!result && /\b(recommend|recommendation|suggest)\b/i.test(message)) {
+      toolName = 'recommend_products'
+      const recommendationArgs = { ...args }
+      if (typeof recommendationArgs.query === 'string') {
+        recommendationArgs.preference = recommendationArgs.query
+        delete recommendationArgs.query
+      }
+      result = await executeTool(toolName, recommendationArgs)
     }
 
     if (!result && INVENTORY_QUESTION_RE.test(message) && !detailTool) {

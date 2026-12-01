@@ -210,7 +210,7 @@ export function parseIntent(message: string): Record<string, unknown> {
 }
 
 const PRODUCT_QUESTION_RE =
-  /\b(hoodie|jacket|tee|t-?shirt|pant|pants|cargo|sweatshirt|crewneck|beanie|cap|hat|tote|accessor|size|sizes|stock|available|availability|price|prices|cost|budget|discount|sale|recommend|collection|new in|color|colour|stocked|inventory)\b/i
+  /\b(hoodies?|jackets?|tees?|t-?shirts?|pants?|cargos?|sweatshirts?|crewnecks?|beanies?|caps?|hats?|totes?|accessor(?:y|ies)|sizes?|stock(?:ed)?|available|availability|prices?|cost|budget|discount|sale|recommend(?:ation|ations)?|collection|new in|colou?rs?|inventory)\b/i
 const INVENTORY_QUESTION_RE = /\b(stock|in stock|available|availability|sizes?|sold out|inventory)\b/i
 
 export function isProductQuestion(message: string): boolean {

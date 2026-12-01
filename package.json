@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev -p 3000",
-    "build": "next build && node scripts/prepare-standalone.cjs",
+    "build": "prisma generate && next build && node scripts/prepare-standalone.cjs",
     "start": "node scripts/start.cjs",
     "lint": "eslint .",
     "test:inventory": "node --test tests/inventory-tools.test.cjs",

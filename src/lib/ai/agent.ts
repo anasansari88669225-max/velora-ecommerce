@@ -32,6 +32,14 @@ function getQwenClient(): { client: OpenAI; model: string } {
   if (!apiKey || !configuredBaseUrl || !model) {
     throw new Error('QWEN_CONFIGURATION_MISSING')
   }
+  // Fail fast on placeholder credentials from .env.example to avoid 45s timeout on bad requests
+  if (
+    apiKey === 'your_api_key_here' ||
+    configuredBaseUrl === 'your_region_compatible_base_url' ||
+    model === 'your_available_qwen_model'
+  ) {
+    throw new Error('QWEN_CONFIGURATION_MISSING')
+  }
 
   let baseUrl: URL
   try {
@@ -210,7 +218,7 @@ export function parseIntent(message: string): Record<string, unknown> {
 }
 
 const PRODUCT_QUESTION_RE =
-  /\b(hoodie|jacket|tee|t-?shirt|pant|pants|cargo|sweatshirt|crewneck|beanie|cap|hat|tote|accessor|size|sizes|stock|available|availability|price|prices|cost|budget|discount|sale|recommend|collection|new in|color|colour|stocked|inventory)\b/i
+  /\b(hoodie?s?|jacket|tee|t-?shirt|pant|pants|cargo|sweatshirt|crewneck|beanie|cap|hat|tote|accessor|size|sizes|stock|available|availability|price|prices|cost|budget|discount|sale|recommend|collection|new in|color|colour|stocked|inventory)\b/i
 const INVENTORY_QUESTION_RE = /\b(stock|in stock|available|availability|sizes?|sold out|inventory)\b/i
 
 export function isProductQuestion(message: string): boolean {

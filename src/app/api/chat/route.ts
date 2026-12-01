@@ -42,6 +42,15 @@ export async function POST(req: Request) {
       )
     }
 
+    // Fail fast if LLM is not properly configured (placeholder credentials)
+    const apiKey = process.env.DASHSCOPE_API_KEY?.trim()
+    if (!apiKey || apiKey === 'your_api_key_here') {
+      // Run the agent without LLM - it will use deterministic fallback
+      const body = await readJson(req, schema)
+      const result = await runChatAgent(body.history, body.message)
+      return ok({ ...result, degraded: true })
+    }
+
     const body = await readJson(req, schema)
     const result = await runChatAgent(body.history, body.message)
     return ok(result)
